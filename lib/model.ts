@@ -1,4 +1,4 @@
-// LaunchScope v3: a size-curve token launch radar (Node 22, standard library only).
+// LaunchScope v4: a size-curve token launch radar (Node 22, standard library only).
 //
 // The board ranks every protocol in the sealed snapshot that records no token, by the
 // expected value of the token it might one day issue:
@@ -90,7 +90,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'launchscope-size-odds-3';
+export const MODEL_VERSION = 'launchscope-size-odds-4';
 
 /** The ridge penalty on the category effects: chosen in the middle of the sweep. */
 export const CATEGORY_RIDGE = 64;
@@ -1119,6 +1119,8 @@ export interface FarmVerdict {
   net_per_hour_usd: number;
   breakeven_share: number;
   cost_usd: number;
+  gas_usd: number;
+  opportunity_usd: number;
   hours: number;
 }
 
@@ -1151,6 +1153,8 @@ export function farmVerdict(
     net_per_hour_usd: round2(netPerHour),
     breakeven_share: expectedValueUsd > 0 ? cost / expectedValueUsd : 1,
     cost_usd: Math.round(cost),
+    gas_usd: Math.round(gas),
+    opportunity_usd: round2(opportunity),
     hours: round2(hours),
   };
 }
@@ -1241,16 +1245,27 @@ function sharePctText(share: number): string {
   return p < 0.001 ? `${p.toFixed(6)}%` : `${p.toFixed(3)}%`;
 }
 
+/** A calendar date N days after a YYYY-MM-DD date, as YYYY-MM-DD. */
+function addDays(dateStr: string, days: number): string {
+  const d = new Date(`${dateStr}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
 /**
- * A protocol's farm plan: seven steps, each an action with a cost and a time, plus the
- * costed verdict as the last step. The plan is derived from the protocol's own record
- * (category, chains, TVL, age) and its expected value, never from a hand-written list
- * of names.
+ * A protocol's farm plan: ten dated steps, each an action with a cost and a time, plus
+ * the costed verdict as the last step. The dates run from the snapshot's date, so the
+ * plan is a calendar a farmer can follow: set up, verify, a second action, the weekly
+ * routine, a mid-hold check, the hold, the claim, the exit, and the verdict. The plan
+ * is derived from the protocol's own record (category, chains, TVL, age) and its
+ * expected value, never from a hand-written list of names.
  */
-export function farmSteps(p: SnapshotProtocol, age: number | null, verdict: FarmVerdict, expectedValueUsd: number): FarmStep[] {
+export function farmSteps(p: SnapshotProtocol, age: number | null, verdict: FarmVerdict, expectedValueUsd: number, asOf: string): FarmStep[] {
   const chain = chainOf(p);
   const capital = capitalFor(p);
   const hold = holdDaysFor(age);
+  const midDay = Math.max(7, Math.floor(hold / 2));
+  const endDate = addDays(asOf, hold);
   const verdictLine =
     verdict.verdict === 'FARM'
       ? `Verdict: FARM. At a 5% community pool split among 10,000 farmers this plan nets about $${Math.round(verdict.net_per_hour_usd)} an hour after its $${verdict.cost_usd} cost, so it is worth the hours.`
@@ -1259,37 +1274,52 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, verdict: Farm
         : `Verdict: SKIP. At a 5% community pool split among 10,000 farmers this plan loses about $${Math.abs(verdict.net_per_hour_usd).toFixed(2)} an hour after its $${verdict.cost_usd} cost, so the hours are better spent elsewhere.`;
   return [
     {
-      text: `Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline on paper.`,
+      text: `Day 0 (${asOf}): use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline on paper.`,
       cost: 'under $3 of gas for the first transaction',
       time: '5 minutes',
     },
     {
-      text: mainAction(p, capital, chain),
+      text: `Day 0 (${asOf}): ${mainAction(p, capital, chain)}`,
       cost: `$${capital} of capital and about $${capital >= 200 ? 10 : 5} of gas`,
       time: '15 minutes to set up',
     },
     {
-      text: secondAction(p, capital, chain),
+      text: `Day 1 (${addDays(asOf, 1)}): open ${p.name}'s own page and confirm the position and any points show for the wallet; write the wallet, the deposit transaction and the date in a farm log.`,
+      cost: 'no fee to check',
+      time: '10 minutes',
+    },
+    {
+      text: `Day 7 (${addDays(asOf, 7)}): ${secondAction(p, capital, chain)}`,
       cost: `about $${Math.max(10, Math.round(capital / 5))} of capital and $2 of gas`,
       time: '10 minutes',
     },
     {
-      text: `Do one qualifying action each week on ${p.name}, such as a deposit, a swap, a vote or a claim, and never let a week pass empty.`,
+      text: `Every week: do one qualifying action on ${p.name}, such as a deposit, a swap, a vote or a claim, and never let a week pass empty.`,
       cost: 'about $2 of gas a week',
       time: '10 minutes a week',
     },
     {
-      text: `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot window.`,
-      cost: `the $${capital} stays in the position`,
+      text: `Day ${midDay} (${addDays(asOf, midDay)}): check the points or rewards accrued so far; if the position fell below the qualifying threshold, top it back up to $${capital}.`,
+      cost: '$2 of gas to check',
+      time: '10 minutes',
+    },
+    {
+      text: `Hold the position for at least ${hold} days, until ${endDate}, so the activity is counted in more than one snapshot window.`,
+      cost: `the $${capital} stays in the position — $${verdict.opportunity_usd.toFixed(2)} of capital charge at 5% a year`,
       time: `${hold} days`,
     },
     {
-      text: `Before you withdraw, open ${p.name}'s own points or rewards page from the link it publishes, and claim only there; then write the wallet, the dates and every transaction in a farm log.`,
+      text: `Day ${hold} (${endDate}): open ${p.name}'s own points or rewards page from the link it publishes, and claim only there; never pay to claim.`,
       cost: 'no fee to check, and never pay to claim',
       time: '10 minutes',
     },
     {
-      text: `${verdictLine} It breaks even if you capture ${sharePctText(verdict.breakeven_share)} of the $${Math.round(expectedValueUsd).toLocaleString('en-US')} expected value.`,
+      text: `Day ${hold} (${endDate}): withdraw the $${capital}, write the amount received against the $${Math.round(expectedValueUsd).toLocaleString('en-US')} expected value in the farm log, and note the net per hour actually earned.`,
+      cost: 'about $3 of gas to withdraw',
+      time: '10 minutes',
+    },
+    {
+      text: `${verdictLine} It breaks even if you capture ${sharePctText(verdict.breakeven_share)} of the $${Math.round(expectedValueUsd).toLocaleString('en-US')} expected value. All-in the plan costs $${verdict.cost_usd} — $${verdict.gas_usd} of gas and $${verdict.opportunity_usd.toFixed(2)} of capital charge at 5% a year.`,
       cost: `$${verdict.cost_usd} all-in for the plan`,
       time: `${verdict.hours} hours in all`,
     },
@@ -1374,7 +1404,7 @@ export function buildBoard(
     farm_hours: s.verdict.hours,
     farm_capital_usd: s.capital,
     farm_hold_days: s.hold,
-    farm_steps: farmSteps(s.p, s.age, s.verdict, s.implied).map(stepText),
+    farm_steps: farmSteps(s.p, s.age, s.verdict, s.implied, snapshot.as_of).map(stepText),
   }));
 }
 

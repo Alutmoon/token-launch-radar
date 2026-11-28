@@ -1,4 +1,4 @@
-// LaunchScope v3 dashboard: renders window.RADAR with no network and no framework.
+// LaunchScope v4 dashboard: renders window.RADAR with no network and no framework.
 // Views from the URL hash: (none) the board, #detail=<slug>, #watchlist=1,
 // #verdict=FARM|THIN|SKIP, #category=<name>, #chain=<name>, #q=<text>,
 // #sort=<key>, #compare=<a>,<b>.
@@ -285,6 +285,8 @@
       net_per_hour_usd: Math.round(netPerHour * 100) / 100,
       breakeven_share: r.implied_value_usd > 0 ? cost / r.implied_value_usd : 1,
       cost_usd: Math.round(cost),
+      gas_usd: Math.round(gas),
+      opportunity_usd: Math.round(opportunity * 100) / 100,
       hours: Math.round(hours * 100) / 100,
     };
   }
@@ -327,8 +329,11 @@
       '<table class="model"><tbody>' +
       '<tr><td>TVL</td><td class="num">' + moneyFull(r.tvl_usd) + '</td></tr>' +
       '<tr><td>Launch value — size curve + category + chains at this record</td><td class="num">' + moneyFull(r.launch_value_usd) + '</td></tr>' +
+      '<tr><td>Size curve at this TVL — exp(' + fmtNum(vm.intercept) + ' + ' + fmtNum(vm.slope) + ' × ln(TVL))</td><td class="num">' + moneyFull(Math.exp(vm.intercept + vm.slope * Math.log(r.tvl_usd))) + '</td></tr>' +
+      '<tr><td>Category factor — ' + esc(r.category || '—') + '</td><td class="num">×' + (vm.category_effects && r.category !== null ? Math.exp(vm.category_effects[r.category] || 0).toFixed(2) : '1.00') + '</td></tr>' +
+      '<tr><td>Chains factor — ' + (r.chains || []).length + ' chain' + ((r.chains || []).length === 1 ? '' : 's') + '</td><td class="num">×' + Math.exp(vm.chains_coef * Math.log(1 + (r.chains || []).length)).toFixed(2) + '</td></tr>' +
       '<tr><td>Launch value, P25–P75 — from the held-out residuals</td><td class="num">' + moneyFull(r.launch_value_lo) + ' – ' + moneyFull(r.launch_value_hi) + '</td></tr>' +
-      '<tr><td>Launch odds — no token after ' + ageText(r.age_days) + ', at this TVL, growth and chain count</td><td class="num">× ' + (r.launch_odds * 100).toFixed(1) + '%</td></tr>' +
+      '<tr><td>Launch odds — no token after ' + ageText(r.age_days) + ', at this TVL, growth and chain count</td><td class="num">' + (r.launch_odds * 100).toFixed(1) + '%</td></tr>' +
       '<tr><td>Bootstrap rank interval (200 resamples)</td><td class="num">#' + r.rank_lo + '–' + r.rank_hi + '</td></tr>' +
       '<tr class="total"><td>Expected value</td><td class="num">' + moneyFull(r.implied_value_usd) + '</td></tr>' +
       '</tbody></table>' +
@@ -343,7 +348,7 @@
       '<tr><td>Verdict</td><td class="num">' + verdictBadge(repriced.verdict) + '</td></tr>' +
       '<tr><td>Net per hour (' + (farmState.share * 100) + '% pool, ' + farmState.farmers.toLocaleString('en-US') + ' farmers, ' + farmState.hold + '-day hold)</td><td class="num">' + netText(repriced.net_per_hour_usd) + '</td></tr>' +
       '<tr><td>Break-even share of the expected value</td><td class="num">' + sharePct(repriced.breakeven_share) + '</td></tr>' +
-      '<tr><td>Plan cost (gas + capital at 5% a year)</td><td class="num">$' + repriced.cost_usd + '</td></tr>' +
+      '<tr><td>Plan cost (gas $' + repriced.gas_usd + ' + capital charge $' + repriced.opportunity_usd.toFixed(2) + ' at 5% a year)</td><td class="num">$' + repriced.cost_usd + '</td></tr>' +
       '<tr><td>Plan time</td><td class="num">' + repriced.hours + ' hours</td></tr>' +
       '<tr><td>Capital one position needs</td><td class="num">$' + r.farm_capital_usd + '</td></tr>' +
       '</tbody></table>' +
@@ -750,8 +755,8 @@
     '<p><b>Launch-value ranges.</b> Each row\u2019s P25–P75 interval comes from the leave-one-out residuals of the adopted model: ' +
     'half the comps land inside it by construction, and on the newer half of the comps the coverage is ' + (calib.walk_forward ? Math.round(calib.walk_forward.cov2575 * 100) + '%' : '—') +
     ' — the intervals are a floor, not a promise.</p>' +
-    '<p><b>Farm plans.</b> Each row\u2019s seven steps come from its own record — category, chains, TVL and age — with a capital size that ' +
-    'scales with TVL and a hold window that lengthens for younger protocols. The seventh step is the verdict: the plan\u2019s cost (gas plus the capital\u2019s 5% yearly cost) ' +
+    '<p><b>Farm plans.</b> Each row\u2019s ten steps come from its own record — category, chains, TVL and age — with a capital size that ' +
+    'scales with TVL and a hold window that lengthens for younger protocols. The steps are dated from the snapshot, so the plan is a calendar: set up, verify, a second action, the weekly routine, a mid-hold check, the hold, the claim, the exit — and the tenth step is the verdict: the plan\u2019s cost (gas plus the capital\u2019s 5% yearly cost) ' +
     'against the farmer\u2019s take (a 5% community pool split among 10,000 farmers), as dollars per hour, with the break-even share of the expected value. ' +
     'The detail view re-prices that verdict under other pool shares, farmer counts and holds, and labels the result re-priced.</p>' +
     '<p><b>Rank ranges.</b> Each row\u2019s rank range is the 10th to 90th percentile of its rank over 200 bootstrap resamples of the traded set, refitting the value model each time. ' +
@@ -784,6 +789,11 @@
       return Math.abs(r.implied_value_usd - r.launch_value_usd * r.launch_odds) <= Math.max(0.01, r.implied_value_usd * 0.005);
     });
     checks.push({ name: 'Every row\u2019s expected value equals its launch value × its launch odds (within 0.5%)', pass: recomputeOk });
+    var valueRecomputeOk = rows.every(function (r) {
+      var recomputed = launchValueAt(r, r.tvl_usd);
+      return Math.abs(r.launch_value_usd - recomputed) <= Math.max(0.01, r.launch_value_usd * 0.005);
+    });
+    checks.push({ name: 'Every row\u2019s launch value equals the size curve + category + chains, recomputed in this page from the fitted coefficients (within 0.5%)', pass: valueRecomputeOk });
     var verdictOk = rows.every(function (r) {
       var v = r.farm_net_per_hour_usd >= 25 ? 'FARM' : r.farm_net_per_hour_usd >= 0 ? 'THIN' : 'SKIP';
       return v === r.farm_verdict;
