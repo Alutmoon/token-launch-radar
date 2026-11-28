@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LaunchScope — Token Launch Radar</title>
+<title>LaunchScope v2 — Token Launch Radar</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -12,16 +12,18 @@
     <div class="mark">◉</div>
     <div>
       <h1>LaunchScope</h1>
-      <p class="sub">Token launch radar — protocols that record no token, ranked by implied value</p>
+      <p class="sub">Token launch radar — protocols that record no token, ranked by expected value</p>
     </div>
   </div>
   <div class="meta" id="meta"></div>
 </header>
 
+<section class="kpi" id="kpi" aria-label="Integrity strip"></section>
+
 <section class="method" id="method">
   <h2>How the value is modelled</h2>
   <p id="formula"></p>
-  <p class="fine" id="multiples"></p>
+  <p class="fine" id="validationLine"></p>
 </section>
 
 <section class="controls" aria-label="Board controls">
@@ -29,12 +31,22 @@
   <select id="category" aria-label="Category"></select>
   <select id="chain" aria-label="Chain"></select>
   <label class="check"><input id="watchlistOnly" type="checkbox"> Watchlist only</label>
+  <select id="verdict" aria-label="Farm verdict">
+    <option value="">All verdicts</option>
+    <option value="FARM">FARM</option>
+    <option value="THIN">THIN</option>
+    <option value="SKIP">SKIP</option>
+  </select>
   <select id="sort" aria-label="Sort by">
-    <option value="implied">Sort: implied value</option>
+    <option value="implied">Sort: expected value</option>
+    <option value="launch">Sort: launch value</option>
+    <option value="odds">Sort: launch odds</option>
     <option value="tvl">Sort: TVL</option>
     <option value="growth">Sort: 7-day growth</option>
     <option value="age">Sort: age</option>
+    <option value="net">Sort: farm $/hour</option>
   </select>
+  <button id="csvBtn" type="button">Download CSV</button>
   <span class="count" id="count"></span>
 </section>
 
@@ -46,23 +58,39 @@
           <th class="num">#</th>
           <th>Protocol</th>
           <th>Category</th>
-          <th>Chains</th>
           <th class="num">TVL</th>
           <th class="num">7d</th>
           <th class="num">Age</th>
-          <th class="num">Implied value</th>
+          <th class="num">Expected value</th>
+          <th class="num">Rank range</th>
+          <th>Farm verdict</th>
         </tr>
       </thead>
       <tbody id="rows"></tbody>
     </table>
-    <p class="hint">Click a row for its detail view and farm plan. Implied value is the entry's own claim, not a prediction that a token is issued.</p>
+    <p class="hint">Click a row for its detail view and farm plan. Expected value is the launch value times the launch odds — the entry's own claim, not a prediction that a token is issued.</p>
   </section>
 
   <section class="detail" id="detail" hidden></section>
 
+  <section class="compare-wrap" id="compareWrap" hidden>
+    <h2>Compare two protocols</h2>
+    <div class="compare-controls">
+      <select id="cmpA" aria-label="First protocol"></select>
+      <span class="vs">vs</span>
+      <select id="cmpB" aria-label="Second protocol"></select>
+    </div>
+    <div id="compareOut"></div>
+  </section>
+
+  <section class="lab-wrap">
+    <h2>Model lab — every claim on this page, tested</h2>
+    <div id="labBody"></div>
+  </section>
+
   <section class="live-wrap">
     <h2>Already launched — the market's own values</h2>
-    <p class="fine">Protocols whose token already trades are not ranked on the board. Their market caps set the comps this radar prices from.</p>
+    <p class="fine">Protocols whose token already trades are not ranked on the board. Their market caps are the data the size curve is fitted on: 128 protocols with a market cap and a TVL.</p>
     <table class="board live" id="live">
       <thead>
         <tr>
@@ -93,9 +121,31 @@
     </table>
   </section>
 
+  <section class="live-wrap">
+    <h2>Ledger — every protocol in the snapshot, in one lane</h2>
+    <p class="fine" id="ledgerNote"></p>
+    <input id="ledgerQ" type="search" placeholder="Search the ledger by name or slug…" autocomplete="off">
+    <table class="board live" id="ledger">
+      <thead>
+        <tr>
+          <th>Protocol</th>
+          <th>Lane</th>
+          <th class="num">TVL</th>
+          <th>Figure / reason</th>
+        </tr>
+      </thead>
+      <tbody id="ledgerRows"></tbody>
+    </table>
+  </section>
+
   <section class="methodology">
     <h2>Method, in full</h2>
     <div id="methodBody"></div>
+  </section>
+
+  <section class="selfcheck" id="selfcheck" aria-label="Self-check">
+    <h2>Self-check — the page proves its own claims</h2>
+    <div id="selfcheckBody"></div>
   </section>
 </main>
 
