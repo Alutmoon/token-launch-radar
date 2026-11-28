@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LaunchScope — Token Launch Radar</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="mark">◉</div>
+    <div>
+      <h1>LaunchScope</h1>
+      <p class="sub">Token launch radar — protocols that record no token, ranked by implied value</p>
+    </div>
+  </div>
+  <div class="meta" id="meta"></div>
+</header>
+
+<section class="method" id="method">
+  <h2>How the value is modelled</h2>
+  <p id="formula"></p>
+  <p class="fine" id="multiples"></p>
+</section>
+
+<section class="controls" aria-label="Board controls">
+  <input id="q" type="search" placeholder="Search name or slug…" autocomplete="off">
+  <select id="category" aria-label="Category"></select>
+  <select id="chain" aria-label="Chain"></select>
+  <label class="check"><input id="watchlistOnly" type="checkbox"> Watchlist only</label>
+  <select id="sort" aria-label="Sort by">
+    <option value="implied">Sort: implied value</option>
+    <option value="tvl">Sort: TVL</option>
+    <option value="growth">Sort: 7-day growth</option>
+    <option value="age">Sort: age</option>
+  </select>
+  <span class="count" id="count"></span>
+</section>
+
+<main>
+  <section class="board-wrap">
+    <table class="board" id="board">
+      <thead>
+        <tr>
+          <th class="num">#</th>
+          <th>Protocol</th>
+          <th>Category</th>
+          <th>Chains</th>
+          <th class="num">TVL</th>
+          <th class="num">7d</th>
+          <th class="num">Age</th>
+          <th class="num">Implied value</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p class="hint">Click a row for its detail view and farm plan. Implied value is the entry's own claim, not a prediction that a token is issued.</p>
+  </section>
+
+  <section class="detail" id="detail" hidden></section>
+
+  <section class="live-wrap">
+    <h2>Already launched — the market's own values</h2>
+    <p class="fine">Protocols whose token already trades are not ranked on the board. Their market caps set the comps this radar prices from.</p>
+    <table class="board live" id="live">
+      <thead>
+        <tr>
+          <th>Protocol</th>
+          <th>Category</th>
+          <th class="num">TVL</th>
+          <th class="num">Market cap</th>
+          <th class="num">Mcap / TVL</th>
+        </tr>
+      </thead>
+      <tbody id="liveRows"></tbody>
+    </table>
+  </section>
+
+  <section class="live-wrap">
+    <h2>Set aside — not ranked, with the reason</h2>
+    <p class="fine">Pre-token protocols an observable rule excludes: an exchange, a bridge or wrapped / staked product, a versioned pool, or an exchange-named product. They hold TVL but are not standalone launches, so they never top this board.</p>
+    <table class="board live" id="setAside">
+      <thead>
+        <tr>
+          <th>Protocol</th>
+          <th>Category</th>
+          <th class="num">TVL</th>
+          <th>Why it is set aside</th>
+        </tr>
+      </thead>
+      <tbody id="setAsideRows"></tbody>
+    </table>
+  </section>
+
+  <section class="methodology">
+    <h2>Method, in full</h2>
+    <div id="methodBody"></div>
+  </section>
+</main>
+
+<footer>
+  <p id="foot"></p>
+</footer>
+
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
