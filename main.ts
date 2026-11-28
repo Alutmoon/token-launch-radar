@@ -1,7 +1,8 @@
 // LaunchScope entry point (Node 22, standard library only).
 //
 // Reads the sealed snapshot (default /input/snapshot.json, or --input <file|dir>), scores
-// every pre-token protocol with the comps-calibrated model in lib/model.ts, and writes the
+// every pre-token protocol with the v3 model in lib/model.ts (size curve + category ridge
+// + ln(chains) for value, a logistic record model for launch odds), and writes the
 // entry's outputs:
 //
 //   /output/board.json     the ranked board: every pre-token protocol, watchlist covered
@@ -20,7 +21,8 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model.ts';
+import { createHash } from 'node:crypto';
+import { boardIssue, buildRadar, dataScript, MODEL_VERSION, parseSnapshot } from './lib/model.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 const repoRoot = fileURLToPath(new URL('.', import.meta.url));
@@ -49,13 +51,20 @@ if (!existsSync(snapshotPath)) {
 const outDir = option('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
 const snapshot = parseSnapshot(readFileSync(snapshotPath, 'utf8'));
-const { board, radar } = buildRadar(snapshot);
-const issue = boardIssue(board, snapshot);
+// The model checksum: the first 8 hex of the sha256 of lib/model.ts + main.ts, so the
+// dashboard names the exact code that built it.
+const modelChecksum = createHash('sha256')
+  .update(readFileSync(join(repoRoot, 'lib', 'model.ts')))
+  .update(readFileSync(join(repoRoot, 'main.ts')))
+  .digest('hex')
+  .slice(0, 8);
+const { board, data } = buildRadar(snapshot, modelChecksum);
+const issue = boardIssue(snapshot, board);
 if (issue !== null) fail(`the model wrote a board the gate refuses: ${issue}`);
 
 mkdirSync(outDir, { recursive: true });
 writeFileSync(join(outDir, 'board.json'), `${JSON.stringify({ rows: board })}\n`);
-writeFileSync(join(outDir, 'data.js'), dataScript(radar));
+writeFileSync(join(outDir, 'data.js'), dataScript(data));
 
 /**
  * Copy a directory's regular files into `to`, skipping dot-names and recursing into
@@ -105,6 +114,7 @@ writeFileSync(
 
 process.stdout.write(
   `launchscope: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored\n` +
+    `launchscope: model ${MODEL_VERSION} checksum ${modelChecksum}\n` +
     `launchscope: wrote ${join(outDir, 'board.json')}, ${join(outDir, 'data.js')}, ${join(outDir, 'dashboard')} (${dashFiles.length} files), ` +
     `${join(outDir, 'screenshots')} (${shotFiles.length} images) and ${join(outDir, 'dossier.json')}\n`,
 );

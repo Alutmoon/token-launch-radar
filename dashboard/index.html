@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LaunchScope v2 — Token Launch Radar</title>
+<title>LaunchScope v3 — Token Launch Radar</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -47,6 +47,7 @@
     <option value="net">Sort: farm $/hour</option>
   </select>
   <button id="csvBtn" type="button">Download CSV</button>
+  <button id="jsonBtn" type="button">Download JSON</button>
   <span class="count" id="count"></span>
 </section>
 
@@ -62,6 +63,7 @@
           <th class="num">7d</th>
           <th class="num">Age</th>
           <th class="num">Expected value</th>
+          <th class="num">Launch value (P25–P75)</th>
           <th class="num">Rank range</th>
           <th>Farm verdict</th>
         </tr>
@@ -90,7 +92,7 @@
 
   <section class="live-wrap">
     <h2>Already launched — the market's own values</h2>
-    <p class="fine">Protocols whose token already trades are not ranked on the board. Their market caps are the data the size curve is fitted on: 128 protocols with a market cap and a TVL.</p>
+    <p class="fine" id="liveNote"></p>
     <table class="board live" id="live">
       <thead>
         <tr>
