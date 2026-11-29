@@ -1,16 +1,10 @@
-// LaunchScope v4 dashboard: renders window.RADAR with no network and no framework.
+// LaunchScope v5 dashboard: renders window.RADAR with no network and no framework.
 // Views from the URL hash: (none) the board, #detail=<slug>, #watchlist=1,
 // #verdict=FARM|THIN|SKIP, #category=<name>, #chain=<name>, #q=<text>,
 // #sort=<key>, #compare=<a>,<b>.
-// Model: expected value = launch value x launch odds. Launch value = exp(9.3754 +
-// 0.3997 x ln(TVL) - 0.2611 x ln(1 + chains) + category effect), a size curve plus a
-// category ridge (lambda 64) plus ln(chains), fitted on the 87 comparable protocols
-// that already trade. Launch odds = a logistic regression on the 373 comparable peers
-// with a listed date, turned into the launches still to come by age six. Held out, the
-// value model misses by 2.98x leave-one-out and 2.51x walk-forward against flat's
-// 4.69x and 4.24x; growth and log age fail at least one value test, so both enter only
-// through the odds. A control term (growth of another row) is tested alongside the real
-// terms and must not help. The model lab below shows the numbers.
+// Model: expected value = launch value x launch odds; launch value = exp(9.3754 +
+// 0.3997 x ln(TVL) - 0.2611 x ln(1 + chains) + category effect), ridge lambda 64 on
+// 87 comps; odds = logistic on 373 peers.
 
 (function () {
   'use strict';
@@ -95,10 +89,8 @@
 
   /* ---------- the odds model, recomputed in the page ---------- */
 
-  // The logistic odds for a protocol at a given age in years, from the fitted
-  // coefficients: P(token | age, TVL, growth, chains), then the conditional launches
-  // still to come by age six. The page recomputes it so the sensitivity table and the
-  // farm re-pricing use the same model the board was ranked on.
+  // The logistic odds, recomputed in the page so the sensitivity table and the farm
+  // re-pricing use the same model the board was ranked on.
   function oddsAt(row, ageYears) {
     var c = odds.coefficients || [];
     if (c.length < 5) return row.launch_odds;
@@ -125,10 +117,14 @@
   var vLoo = valueVal.adopted && valueVal.adopted.loo ? valueVal.adopted.loo : null;
   var vWf = valueVal.adopted && valueVal.adopted.walk_forward ? valueVal.adopted.walk_forward : null;
 
+  var scList = selfCheck();
+  var scPass = scList.filter(function (c) { return c.pass; }).length;
+
   document.getElementById('meta').innerHTML =
     '<div>Snapshot <b>' + esc(DATA.as_of) + '</b> · sealed DefiLlama data</div>' +
     '<div><span class="big">' + rows.length + '</span> pre-token protocols · <b>' + watchlistCount + '</b> on the watchlist</div>' +
-    '<div>Tracked TVL <b>' + money(totalTvl) + '</b> · floor <b>' + money(DATA.floor_usd) + '</b></div>';
+    '<div>Tracked TVL <b>' + money(totalTvl) + '</b> · floor <b>' + money(DATA.floor_usd) + '</b></div>' +
+    '<div>Self-check <b>' + scPass + '/' + scList.length + ' PASS</b></div>';
 
   document.getElementById('kpi').innerHTML =
     '<div class="kpi-cell"><span class="kpi-num">' + (ledgerCounts.total || 758) + '</span><span class="kpi-label">protocols scanned</span></div>' +
@@ -145,9 +141,7 @@
     ' + ' + fmtNum(vm.slope) + ' × ln(TVL) ' + (vm.chains_coef >= 0 ? '+ ' : '− ') + Math.abs(vm.chains_coef).toFixed(4) + ' × ln(1 + chains) + category effect, ' +
     'fitted by ridge least squares (λ = ' + vm.lambda + ') on the ' + vm.n + ' comparable protocols that already trade. ' +
     'The launch odds are P(a token is ever issued | no token at this age, TVL, 7-day growth, chains), from a logistic regression on the ' +
-    (odds.peers_n || '—') + ' comparable peers with a listed date, turned into the launches still to come by age ' + (odds.horizon_years || 6) +
-    ' among the protocols that have not launched yet. ' +
-    'An exchange, bridge, wrapped or versioned product is not ranked at all: it is set aside below with its reason.';
+    (odds.peers_n || '—') + ' comparable peers with a listed date, turned into the launches still to come by age ' + (odds.horizon_years || 6) + '.';
 
   document.getElementById('validationLine').textContent =
     'Held out, the value model typically misses by ×' + (vLoo ? vLoo.miss_model.toFixed(2) : '—') + ' leave-one-out and ×' + (vWf ? vWf.miss_model.toFixed(2) : '—') +
@@ -155,13 +149,31 @@
     ' — ratios ' + (vLoo ? vLoo.ratio.toFixed(2) + '×' : '—') + ' and ' + (vWf ? vWf.ratio.toFixed(2) + '×' : '—') + '. ' +
     'The odds model scores Brier ' + (oddsVal.adopted ? oddsVal.adopted.loo_brier.toFixed(3) : '—') + ' leave-one-out and ' + (oddsVal.adopted ? oddsVal.adopted.wf_brier.toFixed(3) : '—') +
     ' walk-forward, against the base rate\u2019s 0.251 and 0.351. ' +
-    'The 7-day growth term and the log-age term each fail at least one of the two value tests, so both are dropped from the value model and growth and age enter only through the odds — the model lab below shows their numbers. ' +
-    'Farm verdicts assume a 5% community pool split among 10,000 farmers, $8 setup gas, $2 a week, and a 5% yearly cost on the capital held; the detail view re-prices the verdict under other shares, farmer counts and holds.';
+    'Farm verdicts assume a 5% pool split among 10,000 farmers, $8 setup gas, $2 a week, 5% yearly on capital; the detail view re-prices under other terms.';
+
+  /* ---------- farm matrix: expected value x farm verdict ---------- */
+
+  // The board's shape in one table, computed from the board rows in the page.
+  function matrixHtml() {
+    var bands = [[0, 5e6, '<$5M'], [5e6, 1e7, '$5–10M'], [1e7, 2e7, '$10–20M'], [2e7, Infinity, '≥$20M']];
+    var verdicts = ['FARM', 'THIN', 'SKIP'];
+    var head = '<table class="matrix"><thead><tr><th>Expected value</th>' +
+      verdicts.map(function (v) { return '<th>' + v + '</th>'; }).join('') + '</tr></thead><tbody>';
+    var body = bands.map(function (b) {
+      var cells = verdicts.map(function (v) {
+        var inCell = rows.filter(function (r) { return r.implied_value_usd >= b[0] && r.implied_value_usd < b[1] && r.farm_verdict === v; });
+        if (!inCell.length) return '<td>0</td>';
+        return '<td><b>' + inCell.length + '</b> <span class="who">' + esc(inCell[0].name) + '</span></td>';
+      }).join('');
+      return '<tr><td>' + b[2] + '</td>' + cells + '</tr>';
+    }).join('');
+    return head + body + '</tbody></table>';
+  }
+  document.getElementById('matrixBody').innerHTML = matrixHtml();
 
   document.getElementById('foot').textContent =
     'LaunchScope ' + esc(DATA.model_version) + ' · model checksum ' + esc(DATA.model_checksum || '—') + ' · snapshot ' + esc(DATA.as_of) +
-    ' · ' + rows.length + ' pre-token protocols from ' + DATA.floor_usd.toLocaleString('en-US') +
-    ' floor data · expected values are this entry\u2019s own claim, not a prediction that a token is issued.';
+    ' · ' + rows.length + ' pre-token protocols · expected values are this entry\u2019s own claim.';
 
   /* ---------- controls ---------- */
 
@@ -262,9 +274,8 @@
   /* ---------- farm re-pricing ---------- */
 
   // The detail view's farm controls: the reader's own share, farmer count and hold,
-  // recomputing the verdict from the row's capital and expected value with the same
-  // arithmetic the model used. The stated verdict is the 5% / 10,000-farmer / stated-hold
-  // one; anything else is labelled re-priced.
+  // recomputed with the same arithmetic the model used; anything but the stated
+  // verdict is labelled re-priced.
   var farmState = null;
 
   function defaultFarmState(r) {
@@ -291,6 +302,28 @@
     };
   }
 
+  // The pool share at which a row's plan nets $25 an hour, at 10,000 farmers and
+  // the row's hold. The shown share is rounded up to a tenth of a percent, so the
+  // stated share always farms.
+  function farmAtShare(r) {
+    var weeks = Math.max(1, Math.ceil(r.farm_hold_days / 7));
+    var gas = (model.gas_setup_usd || 8) + (model.gas_per_week_usd || 2) * weeks;
+    var opportunity = r.farm_capital_usd * (model.opportunity_apr || 0.05) * (r.farm_hold_days / 365);
+    var hours = 0.25 + weeks * (10 / 60) + 0.17;
+    return (((model.farm_threshold_usd_per_hour || 25) * hours + gas + opportunity) * (model.farmers || 10000)) / r.implied_value_usd;
+  }
+  function farmAtShown(r) {
+    var s = farmAtShare(r);
+    if (!isFinite(s) || s <= 0 || s > 1) return null;
+    return Math.ceil(s * 1000) / 1000;
+  }
+  function farmAtText(r) {
+    var s = farmAtShare(r);
+    if (!isFinite(s) || s <= 0) return '—';
+    if (s > 1) return 'never at 10,000 farmers';
+    return '≥' + (Math.ceil(s * 1000) / 10).toFixed(1) + '%';
+  }
+
   function detailHtml(r) {
     if (!farmState) farmState = defaultFarmState(r);
     var repriced = repriceFarm(r, farmState);
@@ -300,7 +333,7 @@
     }).join('');
     var wl = r.on_watchlist
       ? '<div class="reason"><b>On the house watchlist.</b> It clears the snapshot\u2019s $50M floor, records no token, and no observable rule excludes it.</div>'
-      : '<div class="reason"><b>An early candidate below the floor.</b> It records no token and no observable rule excludes it, so it ranks beside the watchlist on the same model.</div>';
+      : '<div class="reason"><b>An early candidate below the floor.</b> It records no token and no observable rule excludes it.</div>';
     function shareOpts() {
       return [0.01, 0.02, 0.05, 0.1, 0.25].map(function (v) {
         return '<option value="' + v + '"' + (farmState.share === v ? ' selected' : '') + '>' + (v * 100) + '%</option>';
@@ -328,12 +361,12 @@
       '<h2>Value breakdown</h2>' +
       '<table class="model"><tbody>' +
       '<tr><td>TVL</td><td class="num">' + moneyFull(r.tvl_usd) + '</td></tr>' +
-      '<tr><td>Launch value — size curve + category + chains at this record</td><td class="num">' + moneyFull(r.launch_value_usd) + '</td></tr>' +
+      '<tr><td>Launch value — size curve + category + chains</td><td class="num">' + moneyFull(r.launch_value_usd) + '</td></tr>' +
       '<tr><td>Size curve at this TVL — exp(' + fmtNum(vm.intercept) + ' + ' + fmtNum(vm.slope) + ' × ln(TVL))</td><td class="num">' + moneyFull(Math.exp(vm.intercept + vm.slope * Math.log(r.tvl_usd))) + '</td></tr>' +
       '<tr><td>Category factor — ' + esc(r.category || '—') + '</td><td class="num">×' + (vm.category_effects && r.category !== null ? Math.exp(vm.category_effects[r.category] || 0).toFixed(2) : '1.00') + '</td></tr>' +
       '<tr><td>Chains factor — ' + (r.chains || []).length + ' chain' + ((r.chains || []).length === 1 ? '' : 's') + '</td><td class="num">×' + Math.exp(vm.chains_coef * Math.log(1 + (r.chains || []).length)).toFixed(2) + '</td></tr>' +
       '<tr><td>Launch value, P25–P75 — from the held-out residuals</td><td class="num">' + moneyFull(r.launch_value_lo) + ' – ' + moneyFull(r.launch_value_hi) + '</td></tr>' +
-      '<tr><td>Launch odds — no token after ' + ageText(r.age_days) + ', at this TVL, growth and chain count</td><td class="num">' + (r.launch_odds * 100).toFixed(1) + '%</td></tr>' +
+      '<tr><td>Launch odds — no token after ' + ageText(r.age_days) + '</td><td class="num">' + (r.launch_odds * 100).toFixed(1) + '%</td></tr>' +
       '<tr><td>Bootstrap rank interval (200 resamples)</td><td class="num">#' + r.rank_lo + '–' + r.rank_hi + '</td></tr>' +
       '<tr class="total"><td>Expected value</td><td class="num">' + moneyFull(r.implied_value_usd) + '</td></tr>' +
       '</tbody></table>' +
@@ -348,6 +381,7 @@
       '<tr><td>Verdict</td><td class="num">' + verdictBadge(repriced.verdict) + '</td></tr>' +
       '<tr><td>Net per hour (' + (farmState.share * 100) + '% pool, ' + farmState.farmers.toLocaleString('en-US') + ' farmers, ' + farmState.hold + '-day hold)</td><td class="num">' + netText(repriced.net_per_hour_usd) + '</td></tr>' +
       '<tr><td>Break-even share of the expected value</td><td class="num">' + sharePct(repriced.breakeven_share) + '</td></tr>' +
+      '<tr><td>Pool share that turns this FARM — at 10,000 farmers, ' + r.farm_hold_days + '-day hold</td><td class="num">' + farmAtText(r) + '</td></tr>' +
       '<tr><td>Plan cost (gas $' + repriced.gas_usd + ' + capital charge $' + repriced.opportunity_usd.toFixed(2) + ' at 5% a year)</td><td class="num">$' + repriced.cost_usd + '</td></tr>' +
       '<tr><td>Plan time</td><td class="num">' + repriced.hours + ' hours</td></tr>' +
       '<tr><td>Capital one position needs</td><td class="num">$' + r.farm_capital_usd + '</td></tr>' +
@@ -542,6 +576,7 @@
       compareRow('Expected value', a, b, function (r) { return moneyFull(r.implied_value_usd); }) +
       compareRow('Farm verdict', a, b, function (r) { return verdictBadge(r.farm_verdict) + ' ' + netText(r.farm_net_per_hour_usd); }) +
       compareRow('Break-even share', a, b, function (r) { return sharePct(r.farm_breakeven_share); }) +
+      compareRow('FARM at pool share', a, b, function (r) { return farmAtText(r); }) +
       '</tbody></table>' +
       '<p class="fine">Pick two protocols to compare them side by side. The link carries the pair, so a screenshot can pin it.</p>';
   }
@@ -570,15 +605,14 @@
         '<td class="num">' + t.walk_forward.ratio.toFixed(2) + '×</td>' +
         '<td>' + (kept ? 'KEPT' : 'DROPPED') + ' — ' + esc(w) + '</td></tr>';
     }
-    html += '<h3>Value model — held-out tests, as miss factors against a flat multiple</h3>' +
-      '<p class="fine">Median absolute log error, written as the factor by which the model typically misses. A ratio above 1 beats flat. ' +
-      'The adopted model is the size curve plus a category ridge (λ = ' + vm.lambda + ') plus ln(chains), fitted on ' + valueVal.pool_n + ' comparable traded protocols.</p>' +
+    html += '<h3>Value model — held-out tests, as miss factors</h3>' +
+      '<p class="fine">Median absolute log error, as the factor by which the model typically misses; a ratio above 1 beats flat.</p>' +
       '<table class="model lab"><thead><tr><th>Model</th><th class="num">Leave-one-out miss</th><th class="num">Ratio</th><th class="num">Walk-forward miss</th><th class="num">Ratio</th><th>Verdict</th></tr></thead><tbody>' +
       (valueVal.terms || []).map(function (t) { return missRow(t.name, t, t.kept, t.why); }).join('') +
       '</tbody></table>' +
-      '<p class="fine">Chains improves leave-one-out from ×3.18 to ×2.98 and costs ×2.48 → ×2.51 walk-forward — kept, because the leave-one-out gain is large and the walk-forward cost is small. ' +
-      'Growth improves leave-one-out too (×2.89) but loses walk-forward (×2.72), so it is dropped from the value model and prices the odds instead. ' +
-      'The control — growth of another row — improves leave-one-out by luck (×2.96) and loses walk-forward (×2.71): the two-test rule catches it, which is the point of running both tests.</p>';
+      '<p class="fine">Chains improves leave-one-out ×3.18 → ×2.98 and costs ×2.48 → ×2.51 walk-forward — kept: the gain is large, the cost small. ' +
+      'Growth improves leave-one-out too (×2.89) but loses walk-forward (×2.72), so it prices the odds instead. ' +
+      'The control — growth of another row — improves leave-one-out by luck (×2.96) and loses walk-forward (×2.71): the two-test rule catches it.</p>';
 
     function oddsRow(v) {
       var w = v.why.replace(/^(ADOPTED|DROPPED):\s*/, '');
@@ -587,23 +621,22 @@
         '<td class="num">' + v.wf_brier.toFixed(3) + ' (' + Math.round(v.wf_acc * 100) + '%)</td>' +
         '<td>' + (v.kept ? 'KEPT' : 'DROPPED') + ' — ' + esc(w) + '</td></tr>';
     }
-    html += '<h3>Odds model — Brier score on the peers\u2019 record (lower is better)</h3>' +
-      '<p class="fine">Logistic regression on ' + oddsVal.peers_n + ' comparable peers with a listed date. The base rate\u2019s leave-one-out accuracy reads 0% because the base rate sits at 0.499 and its thresholded call flips the wrong way on every fold — its Brier (0.251) is the number to compare, not the accuracy. ' +
-      'The adopted odds beat the base rate and the v2 exponential on both tests.</p>' +
+    html += '<h3>Odds model — Brier score on the peers\u2019 record</h3>' +
+      '<p class="fine">Logistic regression on ' + oddsVal.peers_n + ' comparable peers with a listed date. The base rate\u2019s leave-one-out accuracy reads 0% because it sits at 0.499 and its thresholded call flips the wrong way on every fold — its Brier (0.251) is the number to compare, not the accuracy.</p>' +
       '<table class="model lab"><thead><tr><th>Variant</th><th class="num">Leave-one-out Brier (called right)</th><th class="num">Walk-forward Brier (called right)</th><th>Verdict</th></tr></thead><tbody>' +
       (oddsVal.variants || []).map(oddsRow).join('') +
       '</tbody></table>';
 
     var cl = calib.loo || {};
     var cw = calib.walk_forward || {};
-    html += '<h3>Range calibration — do the stated intervals cover at the stated rates?</h3>' +
-      '<p class="fine">The board\u2019s launch-value P25–P75 interval comes from the leave-one-out residuals. The walk-forward row is the honest check: intervals from the older half, coverage on the newer half.</p>' +
+    html += '<h3>Range calibration — do the stated intervals cover?</h3>' +
+      '<p class="fine">The board\u2019s P25–P75 interval comes from the leave-one-out residuals. The walk-forward row is the honest check: intervals from the older half, coverage on the newer half.</p>' +
       '<table class="model lab"><thead><tr><th>Test</th><th class="num">P25–P75 covers (target 50%)</th><th class="num">P10–P90 covers (target 80%)</th><th class="num">Within ×3 of the model</th><th class="num">n</th></tr></thead><tbody>' +
       '<tr><td>Leave-one-out</td><td class="num">' + (cl.cov2575 * 100).toFixed(1) + '%</td><td class="num">' + (cl.cov1090 * 100).toFixed(1) + '%</td><td class="num">' + (cl.within3 * 100).toFixed(1) + '%</td><td class="num">' + cl.n + '</td></tr>' +
       '<tr><td>Walk-forward</td><td class="num">' + (cw.cov2575 * 100).toFixed(1) + '%</td><td class="num">' + (cw.cov1090 * 100).toFixed(1) + '%</td><td class="num">' + (cw.within3 * 100).toFixed(1) + '%</td><td class="num">' + cw.n + '</td></tr>' +
       '</tbody></table>' +
       '<p class="fine">Leave-one-out residuals: P10 ' + fmtNum(cl.q10, 3) + ', P25 ' + fmtNum(cl.q25, 3) + ', P75 ' + fmtNum(cl.q75, 3) + ', P90 ' + fmtNum(cl.q90, 3) + ' (log units). ' +
-      'Walk-forward coverage is thinner — the intervals are a floor on the newer protocols, not a promise.</p>';
+      'Walk-forward coverage is thinner — the intervals are a floor, not a promise.</p>';
 
     var catRows = Object.keys(vm.category_effects || {}).sort(function (a, b) {
       return vm.category_effects[b] - vm.category_effects[a];
@@ -612,8 +645,8 @@
       var n = (DATA.category_comps || {})[c] || 0;
       return '<tr><td>' + esc(c) + '</td><td class="num">×' + Math.exp(eff).toFixed(2) + '</td><td class="num">' + n + '</td></tr>';
     }).join('');
-    html += '<h3>Category effects — the ridge\u2019s log offsets as factors (λ = ' + vm.lambda + ')</h3>' +
-      '<p class="fine">A category\u2019s factor multiplies the size curve\u2019s launch value. The ridge shrinks the thin categories toward 1.00: a category with one or two comps cannot move the board far.</p>' +
+    html += '<h3>Category effects — the ridge\u2019s log offsets as factors</h3>' +
+      '<p class="fine">A category\u2019s factor multiplies the size curve\u2019s launch value. The ridge shrinks thin categories toward 1.00: one or two comps cannot move the board far.</p>' +
       '<table class="model lab"><thead><tr><th>Category</th><th class="num">Factor</th><th class="num">Comps</th></tr></thead><tbody>' + catRows + '</tbody></table>';
 
     var oc = odds.coefficients || [];
@@ -634,17 +667,15 @@
       coefRow('7-day growth', oc[3], ose[3]) +
       coefRow('ln(1 + chains)', oc[4], ose[4]) +
       '</tbody></table>' +
-      '<p class="fine">The chains coefficient in the value model is negative (−0.26 ± 0.28): the data does not support a multi-chain premium once TVL and category are in. ' +
-      'The odds say the same thing from the other side — more chains slightly lowers the chance a protocol has a token (−0.35 ± 0.17), which is the record of bridges and multi-chain deployments that never issue one.</p>';
+      '<p class="fine">The chains coefficient in the value model is negative (−0.26 ± 0.28): no multi-chain premium once TVL and category are in.</p>';
 
     var bandRows = [5e6, 5e7, 5e8, 5e9, 5e10].map(function (tvl) {
       var mult = Math.exp(vm.intercept + vm.slope * Math.log(tvl) + vm.chains_coef * Math.log(2)) / tvl;
       return '<tr><td>' + money(tvl) + '</td><td class="num">' + mult.toFixed(3) + '×</td></tr>';
     }).join('');
     var chainsMult = Math.exp(vm.chains_coef * (Math.log(6) - Math.log(2)));
-    html += '<h3>The size curve — what a TVL is worth at each size</h3>' +
-      '<p class="fine">Fitted multiple for a 1-chain protocol with no category effect. A bigger protocol trades at a smaller multiple of its TVL. ' +
-      'At the fitted chains coefficient, a protocol on 5 chains is worth ' + chainsMult.toFixed(2) + '× a 1-chain protocol at the same TVL and category.</p>' +
+    html += '<h3>The size curve — what a TVL is worth</h3>' +
+      '<p class="fine">Fitted multiple for a 1-chain protocol with no category effect; a bigger protocol trades at a smaller multiple of its TVL.</p>' +
       '<table class="model lab"><thead><tr><th>TVL</th><th class="num">Fitted multiple</th></tr></thead><tbody>' + bandRows + '</tbody></table>';
 
     var oddsRows = (odds.bands || []).map(function (b) {
@@ -652,8 +683,7 @@
       return '<tr><td>' + label + '</td><td class="num">' + b.n + '</td><td class="num">' + (b.token_rate * 100).toFixed(1) + '%</td></tr>';
     }).join('');
     html += '<h3>Launch odds — the peers\u2019 token rate by age</h3>' +
-      '<p class="fine">The empirical token rate by age band, over the ' + odds.peers_n + ' comparable peers. The fitted logistic turns this into the board\u2019s odds: ' +
-      'a young protocol\u2019s odds sit near 0.9, because most of its launches are still ahead of it; they fall steeply with age — an old protocol that never launched is unlikely ever to.</p>' +
+      '<p class="fine">The empirical token rate by age band, over the ' + odds.peers_n + ' comparable peers.</p>' +
       '<table class="model lab"><thead><tr><th>Age band</th><th class="num">Protocols</th><th class="num">With a token</th></tr></thead><tbody>' + oddsRows + '</tbody></table>';
 
     var top = rows[0];
@@ -669,8 +699,7 @@
       sens('One year older (odds fall)', top.launch_value_usd * oddsAt(top, ageY + 1)) +
       sens('One year younger (odds rise)', top.launch_value_usd * oddsAt(top, Math.max(0, ageY - 1))) +
       '</tbody></table>' +
-      '<p class="fine">TVL moves the launch value through the size curve, the category ridge and the chains term; age moves only the odds, recomputed from the fitted logistic. ' +
-      'The 7-day growth term is not in the value model, so a 7-day move does not move the launch value — it moves the odds, and only a little.</p>';
+      '<p class="fine">TVL moves the launch value through the size curve, the category ridge and the chains term; age moves only the odds, recomputed from the fitted logistic.</p>';
     return html;
   }
   document.getElementById('labBody').innerHTML = labHtml();
@@ -678,9 +707,9 @@
   /* ---------- live-token table ---------- */
 
   document.getElementById('liveNote').textContent =
-    'Protocols whose token already trades are not ranked on the board. The curve is fitted on the ' + vm.n +
+    'Protocols whose token already trades are not ranked. The curve is fitted on the ' + vm.n +
     ' comparable ones; the other ' + ((ledgerCounts.live_priced || 0) - vm.n) +
-    ' traded protocols — stablecoins, exchange tokens, bridges and liquid-staking tokens — are shown here at the market\u2019s own value but set no part of the curve.';
+    ' traded protocols are shown here at the market\u2019s own value but set no part of the curve.';
   document.getElementById('liveRows').innerHTML = live.map(function (p) {
     return '<tr><td class="name">' + esc(p.name) + '</td>' +
       '<td>' + esc(p.category || '—') + '</td>' +
@@ -736,31 +765,30 @@
 
   document.getElementById('methodBody').innerHTML =
     '<p><b>What this board is.</b> Every protocol in the sealed snapshot that records no token — ' + rows.length +
-    ' of them — ranked by the expected value of the token it might one day issue: the launch value times the launch odds. ' +
+    ' of them — ranked by the expected value of the token it might one day issue. ' +
     'The board does not predict whether or when a token is issued.</p>' +
     '<p><b>The value model.</b> ln(market cap) = ' + fmtNum(vm.intercept) + ' + ' + fmtNum(vm.slope) + ' × ln(TVL) ' + (vm.chains_coef >= 0 ? '+ ' : '− ') + Math.abs(vm.chains_coef).toFixed(4) +
     ' × ln(1 + chains) + category effect, fitted by ridge least squares (λ = ' + vm.lambda + ') on the ' + vm.n +
-    ' comparable protocols that already trade. A stablecoin, an exchange token, a bridge or a liquid-staking token is not priced the way a governance token is, so those ' +
-    ((ledgerCounts.live_priced || 0) - vm.n) + ' traded protocols set no part of the curve. The multiple falls with size, so a flat multiple overprices big protocols and underprices small ones. ' +
+    ' comparable protocols that already trade; the other ' +
+    ((ledgerCounts.live_priced || 0) - vm.n) + ' traded protocols (stablecoins, exchange tokens, bridges, liquid staking) set no part of the curve. ' +
     'Held out, the model typically misses by ×' + (vLoo ? vLoo.miss_model.toFixed(2) : '—') + ' leave-one-out and ×' + (vWf ? vWf.miss_model.toFixed(2) : '—') +
     ' walk-forward, against flat\u2019s ×' + (vLoo ? vLoo.miss_flat.toFixed(2) : '—') + ' and ×' + (vWf ? vWf.miss_flat.toFixed(2) : '—') + '.</p>' +
     '<p><b>Launch odds from the peers\u2019 record.</b> A logistic regression on the ' + oddsVal.peers_n + ' comparable peers with a listed date, on age, ln(TVL), 7-day growth and ln(chains). ' +
     'Its Brier is ' + (oddsVal.adopted ? oddsVal.adopted.loo_brier.toFixed(3) : '—') + ' leave-one-out and ' + (oddsVal.adopted ? oddsVal.adopted.wf_brier.toFixed(3) : '—') +
-    ' walk-forward, against the base rate\u2019s 0.251 and 0.351, and it calls ' + (oddsVal.adopted ? Math.round(oddsVal.adopted.loo_acc * 100) + '% leave-one-out and ' + Math.round(oddsVal.adopted.wf_acc * 100) + '% walk-forward' : '—') +
-    ' right. The board\u2019s odds are the launches still to come by age ' + (odds.horizon_years || 6) + ', among the protocols with this record that have not launched yet — so they sit near 0.9 for every young protocol and fall steeply with age.</p>' +
+    ' walk-forward, against the base rate\u2019s 0.251 and 0.351. ' +
+    'The board\u2019s odds are the launches still to come by age ' + (odds.horizon_years || 6) + ' — near 0.9 for every young protocol, falling steeply with age.</p>' +
     '<p><b>What was dropped, and why.</b> The 7-day growth term and the log-age term were each fitted and tested on both held-out tests. ' +
-    'Growth improves leave-one-out but loses walk-forward; log age loses on both. Neither is in the value model — growth and age enter only through the odds, where both tests say they belong. ' +
-    'A control term, growth of another row, is tested alongside the real terms: it improves leave-one-out by luck and loses walk-forward, which is why the two tests, not one, decide. ' +
-    'The quadratic ln(TVL) term is dropped too: it is worse than the size curve alone leave-one-out, and its curvature belongs to the non-comps, not the comps.</p>' +
-    '<p><b>Launch-value ranges.</b> Each row\u2019s P25–P75 interval comes from the leave-one-out residuals of the adopted model: ' +
-    'half the comps land inside it by construction, and on the newer half of the comps the coverage is ' + (calib.walk_forward ? Math.round(calib.walk_forward.cov2575 * 100) + '%' : '—') +
+    'Growth improves leave-one-out but loses walk-forward; log age loses on both. Neither is in the value model — both price the odds only. ' +
+    'A control term, growth of another row, improves leave-one-out by luck and loses walk-forward, which is why the two tests, not one, decide. ' +
+    'The quadratic ln(TVL) term is dropped too: worse than the size curve alone leave-one-out.</p>' +
+    '<p><b>Launch-value ranges.</b> Each row\u2019s P25–P75 interval comes from the leave-one-out residuals: ' +
+    'half the comps land inside it by construction, and walk-forward coverage is ' + (calib.walk_forward ? Math.round(calib.walk_forward.cov2575 * 100) + '%' : '—') +
     ' — the intervals are a floor, not a promise.</p>' +
-    '<p><b>Farm plans.</b> Each row\u2019s ten steps come from its own record — category, chains, TVL and age — with a capital size that ' +
-    'scales with TVL and a hold window that lengthens for younger protocols. The steps are dated from the snapshot, so the plan is a calendar: set up, verify, a second action, the weekly routine, a mid-hold check, the hold, the claim, the exit — and the tenth step is the verdict: the plan\u2019s cost (gas plus the capital\u2019s 5% yearly cost) ' +
-    'against the farmer\u2019s take (a 5% community pool split among 10,000 farmers), as dollars per hour, with the break-even share of the expected value. ' +
-    'The detail view re-prices that verdict under other pool shares, farmer counts and holds, and labels the result re-priced.</p>' +
-    '<p><b>Rank ranges.</b> Each row\u2019s rank range is the 10th to 90th percentile of its rank over 200 bootstrap resamples of the traded set, refitting the value model each time. ' +
-    'A narrow range means the rank does not lean on a few comps.</p>';
+    '<p><b>Farm plans.</b> Each row\u2019s ten steps come from its own record — category, chains, TVL and age — with capital that ' +
+    'scales with TVL and a hold that lengthens for younger protocols. The steps are dated from the snapshot, so the plan is a calendar: set up, verify, a second action, the weekly routine, a mid-hold check, the hold, the claim, the exit — and the tenth step is the verdict: the plan\u2019s cost (gas plus the capital\u2019s 5% yearly cost) ' +
+    'against the farmer\u2019s take (a 5% community pool split among 10,000 farmers), as dollars per hour, with the break-even share and the pool share that turns the row FARM. ' +
+    'The detail view re-prices under other pool shares, farmer counts and holds, and labels the result re-priced.</p>' +
+    '<p><b>Rank ranges.</b> Each row\u2019s rank range is the 10th to 90th percentile of its rank over 200 bootstrap resamples of the traded set, refitting the value model each time — a narrow range means the rank does not lean on a few comps.</p>';
 
   /* ---------- self-check ---------- */
 
@@ -777,7 +805,7 @@
     var stepsOk = rows.every(function (r) { return r.farm_steps && r.farm_steps.length >= 3 && r.farm_steps.length <= 12; });
     checks.push({ name: 'Every row carries a farm plan of 3 to 12 steps', pass: stepsOk });
     var lanesOk = (ledgerCounts.ranked + ledgerCounts.set_aside + ledgerCounts.live_priced + ledgerCounts.live_unpriced) === ledgerCounts.total
-      && ledger.length === ledgerCounts.total;
+      && (DATA.ledger || []).length === ledgerCounts.total;
     checks.push({ name: 'Ledger adds up: ' + ledgerCounts.ranked + ' + ' + ledgerCounts.set_aside + ' + ' + ledgerCounts.live_priced + ' + ' + ledgerCounts.live_unpriced + ' = ' + ledgerCounts.total, pass: lanesOk });
     var validOk = valueVal.adopted && valueVal.adopted.loo.ratio > 1 && valueVal.adopted.walk_forward.ratio > 1;
     checks.push({ name: 'Value model beats flat on both held-out tests (' + (valueVal.adopted ? valueVal.adopted.loo.ratio.toFixed(2) + '× / ' + valueVal.adopted.walk_forward.ratio.toFixed(2) + '×' : '—') + ')', pass: !!validOk });
@@ -799,11 +827,17 @@
       return v === r.farm_verdict;
     });
     checks.push({ name: 'Every row\u2019s farm verdict matches its net per hour ($25 FARM, $0 THIN)', pass: verdictOk });
+    var farmAtOk = rows.every(function (r) {
+      var s = farmAtShown(r);
+      if (s === null) return repriceFarm(r, { share: 1, farmers: 10000, hold: r.farm_hold_days }).verdict !== 'FARM';
+      return repriceFarm(r, { share: s, farmers: 10000, hold: r.farm_hold_days }).net_per_hour_usd >= 25;
+    });
+    checks.push({ name: 'Every row farms at its stated FARM-at pool share (re-priced at 10,000 farmers)', pass: farmAtOk });
     var checksumOk = typeof DATA.model_checksum === 'string' && /^[0-9a-f]{8}$/.test(DATA.model_checksum);
     checks.push({ name: 'Model checksum names the code that built this board (' + (DATA.model_checksum || '—') + ')', pass: checksumOk });
     return checks;
   }
-  document.getElementById('selfcheckBody').innerHTML = selfCheck().map(function (c) {
+  document.getElementById('selfcheckBody').innerHTML = scList.map(function (c) {
     return '<div class="check ' + (c.pass ? 'pass' : 'fail') + '">' + (c.pass ? 'PASS' : 'FAIL') + ' — ' + esc(c.name) + '</div>';
   }).join('');
 
