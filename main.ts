@@ -1,7 +1,7 @@
 // LaunchScope entry point (Node 22, standard library only).
 //
 // Reads the sealed snapshot (default /input/snapshot.json, or --input <file|dir>), scores
-// every pre-token protocol with the v5 model in lib/model.ts (size curve + category ridge
+// every pre-token protocol with the v6 model in lib/model.ts (size curve + category ridge
 // + ln(chains) for value, a logistic record model for launch odds), and writes the
 // entry's outputs:
 //

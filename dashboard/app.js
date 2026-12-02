@@ -1,10 +1,16 @@
-// LaunchScope v5 dashboard: renders window.RADAR with no network and no framework.
+// LaunchScope v6 dashboard: renders window.RADAR with no network and no framework.
 // Views from the URL hash: (none) the board, #detail=<slug>, #watchlist=1,
 // #verdict=FARM|THIN|SKIP, #category=<name>, #chain=<name>, #q=<text>,
 // #sort=<key>, #compare=<a>,<b>.
-// Model: expected value = launch value x launch odds; launch value = exp(9.3754 +
-// 0.3997 x ln(TVL) - 0.2611 x ln(1 + chains) + category effect), ridge lambda 64 on
-// 87 comps; odds = logistic on 373 peers.
+// Model: expected value = launch value x launch odds. Launch value = exp(9.3754 +
+// 0.3997 x ln(TVL) - 0.2611 x ln(1 + chains) + category effect), a size curve plus a
+// category ridge (lambda 64) plus ln(chains), fitted on the 87 comparable protocols
+// that already trade. Launch odds = a logistic regression on the 373 comparable peers
+// with a listed date, turned into the launches still to come by age six. Held out, the
+// value model misses by 2.98x leave-one-out and 2.51x walk-forward against flat's
+// 4.69x and 4.24x; growth and log age fail at least one value test, so both enter only
+// through the odds. A control term (growth of another row) is tested alongside the real
+// terms and must not help. The model lab below shows the numbers.
 
 (function () {
   'use strict';
@@ -141,7 +147,9 @@
     ' + ' + fmtNum(vm.slope) + ' × ln(TVL) ' + (vm.chains_coef >= 0 ? '+ ' : '− ') + Math.abs(vm.chains_coef).toFixed(4) + ' × ln(1 + chains) + category effect, ' +
     'fitted by ridge least squares (λ = ' + vm.lambda + ') on the ' + vm.n + ' comparable protocols that already trade. ' +
     'The launch odds are P(a token is ever issued | no token at this age, TVL, 7-day growth, chains), from a logistic regression on the ' +
-    (odds.peers_n || '—') + ' comparable peers with a listed date, turned into the launches still to come by age ' + (odds.horizon_years || 6) + '.';
+    (odds.peers_n || '—') + ' comparable peers with a listed date, turned into the launches still to come by age ' + (odds.horizon_years || 6) +
+    ' among the protocols that have not launched yet. ' +
+    'An exchange, bridge, wrapped or versioned product is not ranked at all: it is set aside below with its reason.';
 
   document.getElementById('validationLine').textContent =
     'Held out, the value model typically misses by ×' + (vLoo ? vLoo.miss_model.toFixed(2) : '—') + ' leave-one-out and ×' + (vWf ? vWf.miss_model.toFixed(2) : '—') +
@@ -149,31 +157,25 @@
     ' — ratios ' + (vLoo ? vLoo.ratio.toFixed(2) + '×' : '—') + ' and ' + (vWf ? vWf.ratio.toFixed(2) + '×' : '—') + '. ' +
     'The odds model scores Brier ' + (oddsVal.adopted ? oddsVal.adopted.loo_brier.toFixed(3) : '—') + ' leave-one-out and ' + (oddsVal.adopted ? oddsVal.adopted.wf_brier.toFixed(3) : '—') +
     ' walk-forward, against the base rate\u2019s 0.251 and 0.351. ' +
-    'Farm verdicts assume a 5% pool split among 10,000 farmers, $8 setup gas, $2 a week, 5% yearly on capital; the detail view re-prices under other terms.';
+    'The 7-day growth term and the log-age term each fail at least one of the two value tests, so both are dropped from the value model and growth and age enter only through the odds — the model lab below shows their numbers. ' +
+    'Farm verdicts assume a 5% community pool split among 10,000 farmers, $8 setup gas, $2 a week, and a 5% yearly cost on the capital held; the detail view re-prices the verdict under other shares, farmer counts and holds.';
 
-  /* ---------- farm matrix: expected value x farm verdict ---------- */
+  /* ---------- board shape: where the farmable value sits, in one line ---------- */
 
-  // The board's shape in one table, computed from the board rows in the page.
-  function matrixHtml() {
-    var bands = [[0, 5e6, '<$5M'], [5e6, 1e7, '$5–10M'], [1e7, 2e7, '$10–20M'], [2e7, Infinity, '≥$20M']];
-    var verdicts = ['FARM', 'THIN', 'SKIP'];
-    var head = '<table class="matrix"><thead><tr><th>Expected value</th>' +
-      verdicts.map(function (v) { return '<th>' + v + '</th>'; }).join('') + '</tr></thead><tbody>';
-    var body = bands.map(function (b) {
-      var cells = verdicts.map(function (v) {
-        var inCell = rows.filter(function (r) { return r.implied_value_usd >= b[0] && r.implied_value_usd < b[1] && r.farm_verdict === v; });
-        if (!inCell.length) return '<td>0</td>';
-        return '<td><b>' + inCell.length + '</b> <span class="who">' + esc(inCell[0].name) + '</span></td>';
-      }).join('');
-      return '<tr><td>' + b[2] + '</td>' + cells + '</tr>';
-    }).join('');
-    return head + body + '</tbody></table>';
+  // The EV x verdict pattern, as one line above the board: every FARM row sits at or
+  // above $10M of expected value, so the farmable value is the top of the board.
+  var shapeEl = document.getElementById('shapeLine');
+  if (shapeEl) {
+    var minFarm = Infinity;
+    rows.forEach(function (r) { if (r.farm_verdict === 'FARM') minFarm = Math.min(minFarm, r.implied_value_usd); });
+    shapeEl.textContent = 'Where the farmable value sits: ' + farmCounts.FARM + ' FARM rows, every one at ' +
+      money(minFarm) + ' of expected value or more; ' + farmCounts.THIN + ' THIN, ' + farmCounts.SKIP + ' SKIP below them.';
   }
-  document.getElementById('matrixBody').innerHTML = matrixHtml();
 
   document.getElementById('foot').textContent =
     'LaunchScope ' + esc(DATA.model_version) + ' · model checksum ' + esc(DATA.model_checksum || '—') + ' · snapshot ' + esc(DATA.as_of) +
-    ' · ' + rows.length + ' pre-token protocols · expected values are this entry\u2019s own claim.';
+    ' · ' + rows.length + ' pre-token protocols from ' + DATA.floor_usd.toLocaleString('en-US') +
+    ' floor data · expected values are this entry\u2019s own claim, not a prediction that a token is issued.';
 
   /* ---------- controls ---------- */
 
@@ -274,8 +276,9 @@
   /* ---------- farm re-pricing ---------- */
 
   // The detail view's farm controls: the reader's own share, farmer count and hold,
-  // recomputed with the same arithmetic the model used; anything but the stated
-  // verdict is labelled re-priced.
+  // recomputing the verdict from the row's capital and expected value with the same
+  // arithmetic the model used. The stated verdict is the 5% / 10,000-farmer / stated-hold
+  // one; anything else is labelled re-priced.
   var farmState = null;
 
   function defaultFarmState(r) {
@@ -441,6 +444,7 @@
 
     renderDetail();
     renderCompare(st);
+    if (location.hash === '#lab') { var lb = document.getElementById('lab'); if (lb) lb.scrollIntoView(); }
   }
 
   function hashFor(st) {

@@ -1,4 +1,4 @@
-// LaunchScope v5: a size-curve token launch radar (Node 22, standard library only).
+// LaunchScope v6: a size-curve token launch radar (Node 22, standard library only).
 //
 // The board ranks every protocol in the sealed snapshot that records no token, by the
 // expected value of the token it might one day issue:
@@ -90,7 +90,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'launchscope-size-odds-5';
+export const MODEL_VERSION = 'launchscope-size-odds-6';
 
 /** The ridge penalty on the category effects: chosen in the middle of the sweep. */
 export const CATEGORY_RIDGE = 64;

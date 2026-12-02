@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LaunchScope v5 — Token Launch Radar</title>
+<title>LaunchScope v6 — Token Launch Radar</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -53,10 +53,7 @@
 
 <main>
   <section class="board-wrap">
-    <div class="matrix" id="matrixWrap">
-      <h2>Where the farmable value sits</h2>
-      <div id="matrixBody"></div>
-    </div>
+    <p class="shape" id="shapeLine"></p>
     <table class="board" id="board">
       <thead>
         <tr>
@@ -74,7 +71,7 @@
       </thead>
       <tbody id="rows"></tbody>
     </table>
-    <p class="hint">Click a row for its detail view and farm plan. Expected value is the entry's own claim, not a prediction that a token is issued.</p>
+    <p class="hint">Click a row for its detail view and farm plan. Expected value is the launch value times the launch odds — the entry's own claim, not a prediction that a token is issued.</p>
   </section>
 
   <section class="detail" id="detail" hidden></section>
@@ -89,7 +86,7 @@
     <div id="compareOut"></div>
   </section>
 
-  <section class="lab-wrap">
+  <section class="lab-wrap" id="lab">
     <h2>Model lab — every claim on this page, tested</h2>
     <div id="labBody"></div>
   </section>
@@ -113,7 +110,7 @@
 
   <section class="live-wrap">
     <h2>Set aside — not ranked, with the reason</h2>
-    <p class="fine">Pre-token protocols an observable rule excludes: an exchange, a bridge, a wrapped / staked product, a versioned pool, or an exchange-named product. They hold TVL but are not standalone launches.</p>
+    <p class="fine">Pre-token protocols an observable rule excludes: an exchange, a bridge, a wrapped / staked product, a versioned pool, or an exchange-named product. They hold TVL but are not standalone launches, so they never top this board.</p>
     <table class="board live" id="setAside">
       <thead>
         <tr>
