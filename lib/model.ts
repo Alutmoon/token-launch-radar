@@ -1,4 +1,4 @@
-// LaunchScope v6: a size-curve token launch radar (Node 22, standard library only).
+// LaunchScope v7: a size-curve token launch radar (Node 22, standard library only).
 //
 // The board ranks every protocol in the sealed snapshot that records no token, by the
 // expected value of the token it might one day issue:
@@ -7,9 +7,10 @@
 //   launch value   = exp(a + b x ln(TVL) + c x ln(1 + chains) + category effect)
 //                    -- fitted by ridge least squares on the comparable protocols
 //                       that already trade (see fitValueModel)
-//   launch odds    = P(token ever | no token at this age, TVL, growth, chains)
-//                    -- a logistic model on the peers' record, turned into the
-//                       launches still to come by age six (see fitOdds)
+//   launch odds    = P(token ever | no token at this age, TVL, growth, chains, category)
+//                    -- a logistic model on the peers' record, with one ridge-shrunk
+//                       dummy per category, turned into the launches still to come
+//                       by age six (see fitOdds)
 //
 // Both halves are fitted from the snapshot at run time, never from a fixed number and
 // never from a list of names. Every term was kept or dropped on two held-out tests
@@ -90,10 +91,13 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'launchscope-size-odds-6';
+export const MODEL_VERSION = 'launchscope-size-odds-7';
 
 /** The ridge penalty on the category effects: chosen in the middle of the sweep. */
 export const CATEGORY_RIDGE = 64;
+
+/** The ridge penalty on the odds model's category dummies: λ=4, the flat optimum of the v7 sweep (LOO 0.194 / WF 0.203, beating the λ=0 and λ=64 ends on both tests). */
+export const ODDS_CATEGORY_RIDGE = 4;
 
 /** A farm step: the action, what it costs, and how long it takes. */
 export interface FarmStep {
@@ -200,15 +204,26 @@ export interface ValueModel {
   n: number;
 }
 
-/** The fitted odds model: a logistic regression on [1, age in years, ln(TVL), 7-day growth, ln(1 + chains)]. */
+/** The fitted odds model: a logistic regression on [1, age in years, ln(TVL), 7-day growth, ln(1 + chains), category dummies]. */
 export interface OddsModel {
-  /** Coefficients in that order: intercept, age, ln(TVL), growth, ln(chains). */
+  /** Coefficients in that order: intercept, age, ln(TVL), growth, ln(chains), then one shrunk dummy per category in `categories` order (ridge λ = ODDS_CATEGORY_RIDGE). */
   coefficients: number[];
+  /** The category order the dummy coefficients follow; a protocol whose category is absent here counts as 0. */
+  categories: string[];
   /** Comparable peers with a listed date the model was fitted on. */
   peers_n: number;
   /** The age, in years, the conditional odds count launches up to. */
   horizon_years: number;
   bands: OddsBand[];
+}
+
+/** One nearest priced comp: the traded protocol whose TVL anchors a row's value. */
+export interface NearestComp {
+  name: string;
+  tvl_usd: number;
+  mcap_usd: number;
+  /** mcap / TVL: the multiple the market actually pays at that size. */
+  multiple: number;
 }
 
 /** One row of board.json: the ranked board's row. */
@@ -251,6 +266,8 @@ export interface BoardRow {
   /** Days the farm plan holds, so the dashboard can re-price the verdict. */
   farm_hold_days: number;
   farm_steps: string[];
+  /** The 3 nearest priced comps by |ln(TVL) − ln(TVL_comp)|, same category first. */
+  nearest_comps: NearestComp[];
 }
 
 /** The dashboard's compact view of one row. */
@@ -280,6 +297,8 @@ export interface RadarRow {
   farm_capital_usd: number;
   farm_hold_days: number;
   farm_steps: string[];
+  /** The 3 nearest priced comps by |ln(TVL) − ln(TVL_comp)|, same category first. */
+  nearest_comps: NearestComp[];
 }
 
 /** A live-token protocol: it already trades, so the board shows the market's own value. */
@@ -451,6 +470,51 @@ export function logisticFit(X: number[][], y: number[]): number[] {
         g[i]! += X[t]![i]! * (y[t]! - p[t]!);
         for (let j = 0; j < k; j++) h[i]![j]! += X[t]![i]! * X[t]![j]! * w[t]!;
       }
+    }
+    const m = h.map((row, i) => [...row, g[i]!]);
+    for (let c = 0; c < k; c++) {
+      let piv = c;
+      for (let r = c + 1; r < k; r++) if (Math.abs(m[r]![c]!) > Math.abs(m[piv]![c]!)) piv = r;
+      [m[c], m[piv]] = [m[piv]!, m[c]!];
+      if (Math.abs(m[c]![c]!) < 1e-12) continue;
+      for (let r = 0; r < k; r++) {
+        if (r === c) continue;
+        const f = m[r]![c]! / m[c]![c]!;
+        for (let cc = c; cc <= k; cc++) m[r]![cc]! -= f * m[c]![cc]!;
+      }
+    }
+    const d = m.map((row, i) => (Math.abs(row[i]!) < 1e-12 ? 0 : row[k]! / row[i]!));
+    for (let i = 0; i < k; i++) b[i]! += d[i]!;
+    if (Math.max(...d.map(Math.abs)) < 1e-8) break;
+  }
+  return b;
+}
+
+/**
+ * Ridge-penalised logistic regression (Newton/IRLS, same pattern as logisticFit):
+ * the penalty λ hits only the listed coefficient indexes, and the gradient is
+ * corrected by λ·b there, so a shrunk effect is pulled toward zero instead of
+ * toward the unpenalised fit. Used for the odds model's category dummies.
+ */
+export function ridgeLogisticFit(X: number[][], y: number[], lambda: number, penalized: number[]): number[] {
+  const k = X[0]!.length;
+  const pos = y.reduce((s, v) => s + v, 0);
+  const b: number[] = new Array(k).fill(0);
+  b[0] = Math.log((pos + 0.5) / (y.length - pos + 0.5));
+  for (let it = 0; it < 50; it++) {
+    const p = X.map((row) => sigmoid(row.reduce((s, v, i) => s + v * b[i]!, 0)));
+    const w = p.map((v) => Math.max(1e-6, v * (1 - v)));
+    const g: number[] = new Array(k).fill(0);
+    const h: number[][] = Array.from({ length: k }, () => new Array(k).fill(0));
+    for (let t = 0; t < X.length; t++) {
+      for (let i = 0; i < k; i++) {
+        g[i]! += X[t]![i]! * (y[t]! - p[t]!);
+        for (let j = 0; j < k; j++) h[i]![j]! += X[t]![i]! * X[t]![j]! * w[t]!;
+      }
+    }
+    for (const i of penalized) {
+      h[i]![i]! += lambda;
+      g[i]! -= lambda * b[i]!;
     }
     const m = h.map((row, i) => [...row, g[i]!]);
     for (let c = 0; c < k; c++) {
@@ -814,20 +878,48 @@ function oddsFeatures(asOf: string, p: SnapshotProtocol): number[] {
   return [1, ageYears(asOf, p.listed_at) ?? 1, lnTvl(p), growth01(p), lnChains(p)];
 }
 
-/** Fit the odds model: logistic regression on the comparable peers with a listed date. */
+/** The odds features with a category list: the five base terms plus one dummy per category. */
+export function oddsFeaturesCat(asOf: string, p: SnapshotProtocol, categories: string[]): number[] {
+  const row = oddsFeatures(asOf, p);
+  for (const c of categories) row.push(p.category === c ? 1 : 0);
+  return row;
+}
+
+/** The sorted category list of a peer set: the dummy order for that set's odds fit. */
+export function oddsCategories(peers: SnapshotProtocol[]): string[] {
+  return [...new Set(peers.map((p) => p.category).filter((c): c is string => c !== null))].sort();
+}
+
+/** The shrunk category effect for one protocol under an odds model (0 when its category is absent). */
+export function oddsCategoryEffect(p: SnapshotProtocol, model: OddsModel): number {
+  if (p.category === null) return 0;
+  const ci = model.categories.indexOf(p.category);
+  return ci >= 0 ? model.coefficients[5 + ci]! : 0;
+}
+
+/**
+ * Fit the odds model: logistic regression on the comparable peers with a listed date,
+ * on [age, ln(TVL), growth, ln(chains)] plus one dummy per category, ridge-shrunk
+ * at ODDS_CATEGORY_RIDGE. The v7 sweep adopted this over the five-term model:
+ * LOO 0.194 / WF 0.203 against 0.199 / 0.205, with the unpenalised dummies
+ * collapsing walk-forward (0.371) — the shrinkage is what makes the term real.
+ */
 export function fitOdds(snapshot: Snapshot): OddsModel {
   const peers = oddsPeers(snapshot);
-  const X = peers.map((p) => oddsFeatures(snapshot.as_of, p));
+  const categories = oddsCategories(peers);
+  const X = peers.map((p) => oddsFeaturesCat(snapshot.as_of, p, categories));
   const y = peers.map((p) => (isPreToken(p) ? 0 : 1));
-  const coefficients = logisticFit(X, y);
+  const penalized = categories.map((_, i) => 5 + i);
+  const coefficients = ridgeLogisticFit(X, y, ODDS_CATEGORY_RIDGE, penalized);
   const bands = oddsBands(snapshot);
-  return { coefficients, peers_n: peers.length, horizon_years: 6, bands };
+  return { coefficients, categories, peers_n: peers.length, horizon_years: 6, bands };
 }
 
 /** P(a protocol with this record has a token), from the fitted logistic model. */
 export function oddsF(asOf: string, p: SnapshotProtocol, model: OddsModel): number {
   const f = oddsFeatures(asOf, p);
-  return 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, f.reduce((s, v, i) => s + v * model.coefficients[i]!, 0)))));
+  const base = f.reduce((s, v, i) => s + v * model.coefficients[i]!, 0);
+  return 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, base + oddsCategoryEffect(p, model)))));
 }
 
 /**
@@ -841,7 +933,7 @@ export function oddsF(asOf: string, p: SnapshotProtocol, model: OddsModel): numb
  */
 export function launchOdds(asOf: string, p: SnapshotProtocol, model: OddsModel): number {
   const fA = oddsF(asOf, p, model);
-  const f6 = 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, model.coefficients[0]! + model.coefficients[1]! * model.horizon_years + model.coefficients[2]! * lnTvl(p) + model.coefficients[3]! * growth01(p) + model.coefficients[4]! * lnChains(p)))));
+  const f6 = 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, model.coefficients[0]! + model.coefficients[1]! * model.horizon_years + model.coefficients[2]! * lnTvl(p) + model.coefficients[3]! * growth01(p) + model.coefficients[4]! * lnChains(p) + oddsCategoryEffect(p, model)))));
   const odds = (f6 - fA) / (1 - fA);
   return Math.min(0.95, Math.max(0.01, odds));
 }
@@ -912,7 +1004,8 @@ function wfBrier(peers: SnapshotProtocol[], fit: (train: SnapshotProtocol[]) => 
 
 /**
  * Validate the odds model on the comparable peers. The adopted model is the logistic
- * regression on [age, ln(TVL), growth, ln(chains)]. Each variant is tested leave-one-out
+ * regression on [age, ln(TVL), growth, ln(chains)] plus ridge-shrunk category dummies.
+ * Each variant is tested leave-one-out
  * and walk-forward; a control (growth of another row) and a control-chains variant test
  * whether growth and chains carry real signal. The v2 exponential odds are shown for
  * comparison, fitted on the same peers.
@@ -926,6 +1019,19 @@ export function validateOdds(snapshot: Snapshot): OddsValidation {
     const y = train.map((p) => (isPreToken(p) ? 0 : 1));
     const b = logisticFit(X, y);
     return (p: SnapshotProtocol) => 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, cols.reduce((s, c, i) => s + feats(asOf, p)[c]! * b[i]!, 0)))));
+  };
+  // The category variant: one dummy per category, ridge-shrunk at
+  // ODDS_CATEGORY_RIDGE. Categories come from the training set only, so a
+  // held-out peer's category never leaks into its own prediction.
+  const fitCat = (train: SnapshotProtocol[]) => {
+    const cats = oddsCategories(train);
+    const X = train.map((p) => oddsFeaturesCat(asOf, p, cats));
+    const y = train.map((p) => (isPreToken(p) ? 0 : 1));
+    const b = ridgeLogisticFit(X, y, ODDS_CATEGORY_RIDGE, cats.map((_, i) => 5 + i));
+    return (p: SnapshotProtocol) => {
+      const row = oddsFeaturesCat(asOf, p, cats);
+      return 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, row.reduce((s, v, i) => s + v * b[i]!, 0)))));
+    };
   };
   const baseRate = (train: SnapshotProtocol[]) => {
     const r = train.filter((p) => !isPreToken(p)).length / train.length;
@@ -980,7 +1086,8 @@ export function validateOdds(snapshot: Snapshot): OddsValidation {
     { name: 'age only', fit: fitLogistic([0, 1]), kept: false, why: 'age alone beats the base rate, but size and record add more' },
     { name: 'age + ln(TVL)', fit: fitLogistic([0, 1, 2]), kept: false, why: 'better than age alone; growth and chains add more' },
     { name: 'age + ln(TVL) + growth', fit: fitLogistic([0, 1, 2, 3]), kept: false, why: 'better than age + ln(TVL); chains add more' },
-    { name: 'age + ln(TVL) + growth + ln(chains)', fit: fitLogistic([0, 1, 2, 3, 4]), kept: true, why: 'ADOPTED: the best Brier on both tests; beats the base rate on both' },
+    { name: 'age + ln(TVL) + growth + ln(chains)', fit: fitLogistic([0, 1, 2, 3, 4]), kept: false, why: 'beaten on both tests by the category term below; kept for comparison' },
+    { name: 'age + ln(TVL) + growth + ln(chains) + category (ridge λ=4)', fit: fitCat, kept: true, why: 'ADOPTED: the best Brier on both tests (LOO 0.194 / WF 0.203 vs 0.199 / 0.205); the unpenalised dummies collapse walk-forward, so the shrinkage is load-bearing' },
     { name: '+ CONTROL (growth of another row)', fit: fitControl([0, 1, 2, 3], true, false), kept: false, why: 'CONTROL: worse than real growth on both tests, so the growth signal is real but small' },
     { name: '+ CONTROL-chains', fit: fitControl([0, 1, 2, 3, 4], false, true), kept: false, why: 'CONTROL: worse than real chains on both tests, so the chains signal is real' },
     { name: 'v2 exponential (for comparison)', fit: fitExp, kept: false, why: 'v2 odds, fitted on the same peers: worse than the logistic on both tests' },
@@ -990,7 +1097,7 @@ export function validateOdds(snapshot: Snapshot): OddsValidation {
     const wf = wfBrier(peers, v.fit);
     return { name: v.name, loo_brier: loo.brier, loo_acc: loo.acc, wf_brier: wf.brier, wf_acc: wf.acc, kept: v.kept, why: v.why };
   });
-  const adopted = tested[4]!;
+  const adopted = tested.find((v) => v.kept)!;
   return { peers_n: peers.length, adopted: { loo_brier: adopted.loo_brier, loo_acc: adopted.loo_acc, wf_brier: adopted.wf_brier, wf_acc: adopted.wf_acc }, variants: tested };
 }
 
@@ -1097,13 +1204,17 @@ export function bootstrapRanks(
     return Math.sqrt(xs.reduce((s, x) => s + (x - mean) ** 2, 0) / (xs.length - 1));
   };
   const value_coef_se = { slope: round4(sd(slopeSamples)), chains_coef: round4(sd(chainsSamples)) };
-  // The odds coefficients' standard errors: 100 resamples of the peers, refit each time.
+  // The odds coefficients' standard errors: 100 resamples of the peers, refit each time
+  // with the adopted category model. The category list is the full peer list's, fixed
+  // across resamples so the coefficient vectors align; the point fit and the Brier
+  // validation use train-only categories instead (see validateOdds).
+  const cats = oddsModel.categories;
   const coefSamples: number[][] = Array.from({ length: oddsModel.coefficients.length }, () => []);
   for (let b = 0; b < 100; b++) {
     const bootPeers = Array.from({ length: peers.length }, () => peers[Math.floor(rng() * peers.length)]!);
-    const X = bootPeers.map((p) => oddsFeatures(snapshot.as_of, p));
+    const X = bootPeers.map((p) => oddsFeaturesCat(snapshot.as_of, p, cats));
     const y = bootPeers.map((p) => (isPreToken(p) ? 0 : 1));
-    const coefs = logisticFit(X, y);
+    const coefs = ridgeLogisticFit(X, y, ODDS_CATEGORY_RIDGE, cats.map((_, i) => 5 + i));
     coefs.forEach((c, i) => coefSamples[i]!.push(c));
   }
   const odds_coef_se = coefSamples.map((xs) => round4(sd(xs)));
@@ -1346,6 +1457,20 @@ export function buildBoard(
   calibration: Calibration,
 ): BoardRow[] {
   const ranked = snapshot.protocols.filter(isRankable);
+  // The priced peers behind each row's value: the comparable traded protocols,
+  // nearest by |ln(TVL) − ln(TVL_comp)|, same category first, then any category.
+  const comps = compsSet(snapshot);
+  const nearestComps = (p: SnapshotProtocol): NearestComp[] => {
+    const dist = (q: SnapshotProtocol): number => Math.abs(lnTvl(p) - lnTvl(q));
+    const same = comps.filter((q) => q.category !== null && q.category === p.category).sort((a, b) => dist(a) - dist(b));
+    const rest = comps.filter((q) => !(q.category !== null && q.category === p.category)).sort((a, b) => dist(a) - dist(b));
+    return [...same, ...rest].slice(0, 3).map((q) => ({
+      name: q.name,
+      tvl_usd: q.tvl_usd,
+      mcap_usd: q.mcap_usd!,
+      multiple: round2(q.mcap_usd! / q.tvl_usd),
+    }));
+  };
   const scored = ranked.map((p) => {
     const launch = valueOf(p, valueModel);
     const odds = launchOdds(snapshot.as_of, p, oddsModel);
@@ -1405,6 +1530,7 @@ export function buildBoard(
     farm_capital_usd: s.capital,
     farm_hold_days: s.hold,
     farm_steps: farmSteps(s.p, s.age, s.verdict, s.implied, snapshot.as_of).map(stepText),
+    nearest_comps: nearestComps(s.p),
   }));
 }
 
@@ -1550,6 +1676,7 @@ export function buildRadar(snapshot: Snapshot, modelChecksum: string): { board: 
     farm_capital_usd: r.farm_capital_usd,
     farm_hold_days: r.farm_hold_days,
     farm_steps: r.farm_steps,
+    nearest_comps: r.nearest_comps,
   }));
   const { intervals, value_coef_se, odds_coef_se } = bootstrapRanks(snapshot, rows, valueModel, oddsModel, calibration);
   for (const row of rows) {
@@ -1598,6 +1725,7 @@ export function buildRadar(snapshot: Snapshot, modelChecksum: string): { board: 
     },
     odds: {
       coefficients: oddsModel.coefficients.map((c) => round4(c)),
+      categories: oddsModel.categories,
       peers_n: oddsModel.peers_n,
       horizon_years: oddsModel.horizon_years,
       bands: oddsModel.bands,
